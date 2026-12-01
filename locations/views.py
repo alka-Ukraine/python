@@ -15,6 +15,7 @@ from rest_framework import status
 from rest_framework.viewsets import ModelViewSet
 
 from django.contrib.auth import get_user_model
+from .city_names import canonical_city, matching_city_keys
 from .models import CityCover, CityPost, Location, PostComment, Profile, RouteRating, SearchHistory, TravelRoute
 from .serializers import CityCoverSerializer, CityPostSerializer, LocationSerializer, PostCommentSerializer, ProfileSerializer, PublicProfileSerializer, RegisterSerializer, RouteRatingSerializer, SearchHistorySerializer, TravelRouteSerializer
 from .geocoding import GeocodingBusy, GeocodingUnavailable, search_address
@@ -63,16 +64,23 @@ class LocationListView(ListCreateAPIView):
         search = self.request.query_params.get('search', '').strip()
         if search and connection.vendor == 'sqlite':
             term = search.casefold()
+            city_term = canonical_city(search).casefold()
             matches = [
                 pk for pk, name, city, country, category in Location.objects.values_list(
                     'pk', 'name', 'city', 'country', 'category'
                 )
                 if any(term in (value or '').casefold() for value in (name, city, country, category))
+                or city_term in canonical_city(city).casefold()
             ]
             return self.queryset.filter(pk__in=matches)
+        matching_cities = [
+            city for city in Location.objects.order_by().values_list('city', flat=True).distinct()
+            if search and canonical_city(search).casefold() in canonical_city(city).casefold()
+        ]
         return self.queryset.filter(
             Q(name__icontains=search)
             | Q(city__icontains=search)
+            | Q(city__in=matching_cities)
             | Q(country__icontains=search)
             | Q(category__icontains=search)
         )
@@ -132,7 +140,7 @@ class CityCoverViewSet(ModelViewSet):
     def get_queryset(self):
         queryset = CityCover.objects.select_related('uploaded_by').all()
         city = self.request.query_params.get('city', '').strip()
-        return queryset.filter(city_key=city.casefold()) if city else queryset
+        return queryset.filter(city_key__in=matching_city_keys(CityCover, city)) if city else queryset
 
     def perform_create(self, serializer):
         serializer.save(uploaded_by=self.request.user)
@@ -146,7 +154,7 @@ class CityPostViewSet(ModelViewSet):
     def get_queryset(self):
         queryset = CityPost.objects.select_related('author', 'author__travely_profile').order_by('-created_at')
         city = self.request.query_params.get('city', '').strip()
-        return queryset.filter(city_key=city.casefold()) if city else queryset
+        return queryset.filter(city_key__in=matching_city_keys(CityPost, city)) if city else queryset
 
     def perform_create(self, serializer):
         serializer.save(author=self.request.user)

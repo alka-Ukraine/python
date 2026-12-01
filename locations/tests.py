@@ -12,7 +12,7 @@ from django.urls import reverse
 from PIL import Image
 from rest_framework.test import APITestCase
 
-from .models import CityPost, Location, PostComment, RouteRating, TravelRoute
+from .models import CityCover, CityPost, Location, PostComment, RouteRating, TravelRoute
 from .serializers import LocationSerializer
 
 
@@ -244,3 +244,44 @@ class CommunityFeaturesTests(APITestCase):
             'min_people': '1001', 'points': '[{"lat":50.45,"lng":30.52},{"lat":50.46,"lng":30.53}]',
         }, format='multipart')
         self.assertEqual(invalid.status_code, 400)
+
+
+class CityCanonicalizationTests(APITestCase):
+    def setUp(self):
+        self.author = get_user_model().objects.create_user(
+            username='city-author', password='safe-test-password-123'
+        )
+
+    def test_old_and_new_city_spellings_share_one_post_collection(self):
+        old = CityPost.objects.create(city='Kyiv', title='Old', body='Old story', author=self.author)
+        CityPost.objects.filter(pk=old.pk).update(city='Київ', city_key='київ')
+        self.client.force_authenticate(user=self.author)
+        created = self.client.post(reverse('city-posts-list'), {
+            'city': 'Kiyiv', 'title': 'New', 'body': 'New story',
+        })
+        self.assertEqual(created.status_code, 201)
+        self.assertEqual(created.data['city'], 'Kyiv')
+        for search in ('Kyiv', 'Kiyiv', 'Київ', 'Киев'):
+            response = self.client.get(reverse('city-posts-list'), {'city': search})
+            self.assertEqual({item['id'] for item in response.data}, {old.id, created.data['id']})
+            self.assertEqual({item['city'] for item in response.data}, {'Kyiv'})
+
+    def test_old_location_is_found_in_english(self):
+        old = Location.objects.create(name='Музей', country='Україна', city='Kyiv')
+        Location.objects.filter(pk=old.pk).update(city='Київ')
+        for search in ('Kyiv', 'Kiyiv', 'Київ'):
+            response = self.client.get(reverse('locations'), {'search': search})
+            self.assertEqual(len(response.data), 1)
+            self.assertEqual(response.data[0]['city'], 'Kyiv')
+
+    def test_equivalent_city_cover_cannot_be_created_twice(self):
+        CityCover.objects.create(city='Київ', city_key='київ', image='city-covers/old.png', uploaded_by=self.author)
+        image = BytesIO()
+        Image.new('RGB', (1, 1), 'white').save(image, format='PNG')
+        self.client.force_authenticate(user=self.author)
+        response = self.client.post(reverse('city-covers-list'), {
+            'city': 'Kiyiv', 'image': SimpleUploadedFile('new.png', image.getvalue(), content_type='image/png'),
+        }, format='multipart')
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(CityCover.objects.count(), 1)
+        self.assertEqual(self.client.get(reverse('city-covers-list'), {'city': 'Kyiv'}).data[0]['city'], 'Kyiv')

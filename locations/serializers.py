@@ -3,6 +3,8 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
 
+from .city_names import canonical_city, matching_city_keys
+
 User = get_user_model()
 
 from .models import CityCover, CityPost, Location, LocationPhoto, PostComment, Profile, RouteRating, SearchHistory, TravelRoute
@@ -23,7 +25,14 @@ def validate_photo(value):
     return value
 
 
-class LocationSerializer(serializers.ModelSerializer):
+class EnglishCityRepresentation:
+    def to_representation(self, instance):
+        result = super().to_representation(instance)
+        result['city'] = canonical_city(result.get('city', ''))
+        return result
+
+
+class LocationSerializer(EnglishCityRepresentation, serializers.ModelSerializer):
     submitted_by = serializers.SerializerMethodField()
     submitted_by_id = serializers.IntegerField(read_only=True)
     photos = serializers.SerializerMethodField()
@@ -74,6 +83,9 @@ class LocationSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError('Вкажіть обидві координати.')
         return attrs
 
+    def validate_city(self, value):
+        return canonical_city(value)
+
 
 class SearchHistorySerializer(serializers.ModelSerializer):
     class Meta:
@@ -81,7 +93,7 @@ class SearchHistorySerializer(serializers.ModelSerializer):
         fields = '__all__'
 
 
-class CityCoverSerializer(serializers.ModelSerializer):
+class CityCoverSerializer(EnglishCityRepresentation, serializers.ModelSerializer):
     uploaded_by = serializers.SerializerMethodField()
     uploaded_by_id = serializers.IntegerField(read_only=True)
 
@@ -91,10 +103,10 @@ class CityCoverSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'uploaded_by', 'updated_at']
 
     def validate_city(self, value):
-        city = value.strip()
+        city = canonical_city(value)
         if not city:
             raise serializers.ValidationError('Вкажіть місто.')
-        matches = CityCover.objects.filter(city_key=city.casefold())
+        matches = CityCover.objects.filter(city_key__in=matching_city_keys(CityCover, city))
         if self.instance:
             matches = matches.exclude(pk=self.instance.pk)
         if matches.exists():
@@ -108,7 +120,7 @@ class CityCoverSerializer(serializers.ModelSerializer):
         return display_name(obj.uploaded_by)
 
 
-class CityPostSerializer(serializers.ModelSerializer):
+class CityPostSerializer(EnglishCityRepresentation, serializers.ModelSerializer):
     author = serializers.SerializerMethodField()
     author_id = serializers.IntegerField(read_only=True)
     author_avatar = serializers.SerializerMethodField()
@@ -117,6 +129,12 @@ class CityPostSerializer(serializers.ModelSerializer):
         model = CityPost
         fields = ['id', 'city', 'title', 'body', 'image', 'author', 'author_id', 'author_avatar', 'created_at', 'updated_at']
         read_only_fields = ['id', 'author', 'created_at', 'updated_at']
+
+    def validate_city(self, value):
+        city = canonical_city(value)
+        if not city:
+            raise serializers.ValidationError('Вкажіть місто.')
+        return city
 
     def validate_image(self, value):
         return validate_photo(value)

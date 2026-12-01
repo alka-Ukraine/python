@@ -1,6 +1,8 @@
 from django.conf import settings
 from django.db import models
 
+from .city_names import canonical_city
+
 
 class Location(models.Model):
     name = models.CharField(max_length=100)
@@ -23,6 +25,10 @@ class Location(models.Model):
 
     def __str__(self):
         return self.name
+
+    def save(self, *args, **kwargs):
+        self.city = canonical_city(self.city)
+        super().save(*args, **kwargs)
 
 
 class LocationPhoto(models.Model):
@@ -78,7 +84,7 @@ class CityPost(models.Model):
         return self.title
 
     def save(self, *args, **kwargs):
-        self.city = self.city.strip()
+        self.city = canonical_city(self.city)
         self.city_key = self.city.casefold()
         super().save(*args, **kwargs)
 

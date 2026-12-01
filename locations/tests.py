@@ -1,11 +1,19 @@
 from unittest.mock import patch
+from io import BytesIO
+import json
+from tempfile import TemporaryDirectory
 
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import DatabaseError
+from django.test import override_settings
 from django.urls import reverse
+from PIL import Image
 from rest_framework.test import APITestCase
 
-from .models import CityPost, Location
+from .models import CityPost, Location, PostComment, RouteRating, TravelRoute
+from .serializers import LocationSerializer
 
 
 class CityPostPermissionsTests(APITestCase):
@@ -98,6 +106,15 @@ class LocationPublishingTests(APITestCase):
         self.assertEqual(detail.data['name'], 'Тиха вуличка')
         self.assertEqual(len(self.client.get(reverse('locations'), {'search': 'львів'}).data), 1)
 
+    def test_failed_response_does_not_leave_a_published_location(self):
+        self.client.force_authenticate(user=self.author)
+        with patch.object(LocationSerializer, 'get_photos', side_effect=RuntimeError('response failed')):
+            with self.assertRaises(RuntimeError):
+                self.client.post(reverse('locations'), {
+                    'name': 'Тестова точка', 'city': 'Київ', 'country': 'Україна',
+                })
+        self.assertFalse(Location.objects.filter(name='Тестова точка').exists())
+
     def test_only_author_can_edit_location(self):
         location = Location.objects.create(name='Площа', city='Львів', country='Україна', submitted_by=self.author)
         detail_url = reverse('location-detail', args=[location.pk])
@@ -111,3 +128,119 @@ class LocationPublishingTests(APITestCase):
         self.assertEqual(self.client.patch(detail_url, {'description': 'Мій опис'}).status_code, 200)
         location.refresh_from_db()
         self.assertEqual(location.description, 'Мій опис')
+
+    def test_member_can_upload_gallery_and_public_can_read_it(self):
+        def photo(name):
+            stream = BytesIO()
+            Image.new('RGB', (24, 24), '#a58e9b').save(stream, format='JPEG')
+            return SimpleUploadedFile(name, stream.getvalue(), content_type='image/jpeg')
+
+        self.client.force_authenticate(user=self.author)
+        with TemporaryDirectory() as media_root, override_settings(MEDIA_ROOT=media_root):
+            created = self.client.post(reverse('locations'), {
+                'name': 'Сад', 'city': 'Київ', 'country': 'Україна',
+                'image': photo('main.jpg'), 'extra_photos': [photo('second.jpg'), photo('third.jpg')],
+            }, format='multipart')
+            self.assertEqual(created.status_code, 201, created.data)
+            self.assertEqual(len(created.data['photos']), 2)
+            self.client.force_authenticate(user=None)
+            detail = self.client.get(reverse('location-detail', args=[created.data['id']]))
+            self.assertEqual(detail.status_code, 200)
+            self.assertEqual(len(detail.data['photos']), 2)
+            self.assertTrue(detail.data['image'].endswith('main.jpg'))
+
+
+class AddressSearchTests(APITestCase):
+    def setUp(self):
+        cache.clear()
+        self.author = get_user_model().objects.create_user(username='map-author', password='safe-test-password-123')
+
+    def test_requires_account_and_complete_address(self):
+        url = reverse('geocode')
+        self.assertIn(self.client.get(url, {'address': 'Хрещатик, 36'}).status_code, (401, 403))
+        self.client.force_authenticate(user=self.author)
+        self.assertEqual(self.client.get(url, {'address': 'вул.'}).status_code, 400)
+
+    def test_returns_candidates_caches_results_and_limits_requests(self):
+        self.client.force_authenticate(user=self.author)
+        url = reverse('geocode')
+        result = [{'display_name': 'Хрещатик, 36, Київ', 'lat': '50.448', 'lon': '30.522'}]
+        with patch('locations.geocoding.urlopen', return_value=BytesIO(json.dumps(result).encode())) as lookup:
+            params = {'address': 'Хрещатик, 36', 'city': 'Київ', 'country': 'Україна'}
+            first = self.client.get(url, params)
+            second = self.client.get(url, params)
+            limited = self.client.get(url, {'address': 'Інша адреса, 10', 'city': 'Київ'})
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.data, [{'label': 'Хрещатик, 36, Київ', 'lat': 50.448, 'lng': 30.522}])
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(limited.status_code, 429)
+        self.assertEqual(lookup.call_count, 1)
+        self.assertIn('Travely', lookup.call_args.args[0].get_header('User-agent'))
+
+
+class CommunityFeaturesTests(APITestCase):
+    def setUp(self):
+        User = get_user_model()
+        self.author = User.objects.create_user(username='traveler@example.com', password='safe-test-password-123')
+        self.reader = User.objects.create_user(username='reader@example.com', password='safe-test-password-123')
+        self.post = CityPost.objects.create(city='Київ', title='Прогулянка', body='Площа', author=self.author)
+
+    def test_profile_nickname_is_public_and_author_identity_stays_stable(self):
+        self.client.force_authenticate(user=self.author)
+        updated = self.client.patch(reverse('my-profile'), {'nickname': 'Мандрівник', 'bio': 'Люблю Київ'})
+        self.assertEqual(updated.status_code, 200)
+        self.client.force_authenticate(user=None)
+        profile = self.client.get(reverse('public-profile', args=[self.author.pk]))
+        self.assertEqual(profile.data['nickname'], 'Мандрівник')
+        self.assertNotIn('username', profile.data)
+        post = self.client.get(reverse('city-posts-detail', args=[self.post.pk]))
+        self.assertEqual(post.data['author'], 'Мандрівник')
+        self.assertEqual(post.data['author_id'], self.author.pk)
+
+    def test_route_rating_is_unique_per_user_and_owner_only_edit(self):
+        self.client.force_authenticate(user=self.author)
+        created = self.client.post(reverse('routes-list'), {
+            'title': 'Центр', 'description': 'Пішки', 'city': 'Київ', 'min_people': 5,
+            'points': [{'lat': 50.45, 'lng': 30.52}, {'lat': 50.46, 'lng': 30.53}],
+        }, format='json')
+        self.assertEqual(created.status_code, 201, created.data)
+        route_id = created.data['id']
+        self.client.force_authenticate(user=self.reader)
+        self.assertEqual(self.client.patch(reverse('routes-detail', args=[route_id]), {'title': 'Чуже'}).status_code, 403)
+        rating_url = reverse('route-rating', args=[route_id])
+        self.assertEqual(self.client.put(rating_url, {'score': 4}).status_code, 200)
+        self.assertEqual(self.client.put(rating_url, {'score': 5}).data['rating'], 5)
+        self.assertEqual(RouteRating.objects.filter(route_id=route_id).count(), 1)
+        self.client.force_authenticate(user=None)
+        self.assertEqual(self.client.get(reverse('routes-detail', args=[route_id])).data['ratings_count'], 1)
+        self.assertEqual(self.client.get(reverse('routes-list'), {'date': '2026-02-31'}).status_code, 200)
+
+    def test_reply_must_belong_to_same_post(self):
+        other_post = CityPost.objects.create(city='Львів', title='Інша', body='Текст', author=self.author)
+        self.client.force_authenticate(user=self.reader)
+        comment_url = reverse('post-comments', args=[self.post.pk])
+        comment = self.client.post(comment_url, {'body': 'Гарна ідея'})
+        self.assertEqual(comment.status_code, 201, comment.data)
+        reply = self.client.post(comment_url, {'body': 'Дякую', 'parent': comment.data['id']})
+        self.assertEqual(reply.status_code, 201, reply.data)
+        wrong = self.client.post(reverse('post-comments', args=[other_post.pk]), {'body': 'Не тут', 'parent': comment.data['id']})
+        self.assertEqual(wrong.status_code, 400)
+        self.assertEqual(PostComment.objects.count(), 2)
+
+    def test_route_form_accepts_map_points_as_json_text(self):
+        self.client.force_authenticate(user=self.author)
+        created = self.client.post(reverse('routes-list'), {
+            'title': 'Прогулянка', 'description': 'Дві зупинки', 'city': 'Київ',
+            'min_people': '13', 'points': '[{"lat":50.45,"lng":30.52},{"lat":50.46,"lng":30.53}]',
+        }, format='multipart')
+        self.assertEqual(created.status_code, 201, created.data)
+        route = TravelRoute.objects.get(pk=created.data['id'])
+        self.assertEqual(route.points[0]['lat'], 50.45)
+        self.assertEqual(route.min_people, 13)
+        self.assertEqual(len(self.client.get(reverse('routes-list'), {'people': 12}).data), 0)
+        self.assertEqual(len(self.client.get(reverse('routes-list'), {'people': 13}).data), 1)
+        invalid = self.client.post(reverse('routes-list'), {
+            'title': 'Невірно', 'description': 'Дві зупинки', 'city': 'Київ',
+            'min_people': '1001', 'points': '[{"lat":50.45,"lng":30.52},{"lat":50.46,"lng":30.53}]',
+        }, format='multipart')
+        self.assertEqual(invalid.status_code, 400)

@@ -1,3 +1,5 @@
 from django.contrib import admin
 
-# Register your models here.
+from .models import CityCover, CityPost, Location, PostComment, Profile, RouteRating, TravelRoute
+
+admin.site.register((CityCover, CityPost, Location, PostComment, Profile, RouteRating, TravelRoute))

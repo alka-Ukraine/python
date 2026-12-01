@@ -7,6 +7,7 @@ class Location(models.Model):
     country = models.CharField(max_length=100)
     latitude = models.FloatField(null=True, blank=True)
     longitude = models.FloatField(null=True, blank=True)
+    image = models.ImageField(upload_to='locations/', blank=True)
 
     description = models.TextField(blank=True)
     city = models.CharField(max_length=100, blank=True)
@@ -22,6 +23,15 @@ class Location(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class LocationPhoto(models.Model):
+    location = models.ForeignKey(Location, on_delete=models.CASCADE, related_name='photos')
+    image = models.ImageField(upload_to='locations/')
+    position = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        ordering = ['position', 'id']
 
 class SearchHistory(models.Model):
     query = models.CharField(max_length=255)
@@ -71,3 +81,45 @@ class CityPost(models.Model):
         self.city = self.city.strip()
         self.city_key = self.city.casefold()
         super().save(*args, **kwargs)
+
+
+class Profile(models.Model):
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='travely_profile')
+    nickname = models.CharField(max_length=60, blank=True)
+    bio = models.TextField(max_length=1000, blank=True)
+    phone = models.CharField(max_length=32, blank=True)
+    avatar = models.ImageField(upload_to='avatars/', blank=True)
+
+    def __str__(self):
+        return self.nickname or self.user.username
+
+
+class TravelRoute(models.Model):
+    title = models.CharField(max_length=160)
+    description = models.TextField()
+    city = models.CharField(max_length=100, db_index=True)
+    country = models.CharField(max_length=100, blank=True)
+    start_date = models.DateField(null=True, blank=True)
+    min_people = models.PositiveSmallIntegerField(default=1)
+    points = models.JSONField(default=list)
+    image = models.ImageField(upload_to='routes/', blank=True)
+    author = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='travel_routes')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class RouteRating(models.Model):
+    route = models.ForeignKey(TravelRoute, on_delete=models.CASCADE, related_name='ratings')
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    score = models.PositiveSmallIntegerField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['route', 'user'], name='unique_route_rating')]
+
+
+class PostComment(models.Model):
+    post = models.ForeignKey(CityPost, on_delete=models.CASCADE, related_name='comments')
+    author = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    parent = models.ForeignKey('self', null=True, blank=True, on_delete=models.CASCADE, related_name='replies')
+    body = models.TextField(max_length=2000)
+    created_at = models.DateTimeField(auto_now_add=True)

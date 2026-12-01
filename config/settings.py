@@ -39,6 +39,12 @@ ALLOWED_HOSTS = [
 _cors_urls = os.environ.get('CORS_URL', '').strip()
 CORS_ALLOWED_ORIGINS = [url.strip() for url in _cors_urls.split(',') if url.strip()]
 
+GEOCODING_URL = os.environ.get('GEOCODING_URL', 'https://nominatim.openstreetmap.org/search')
+GEOCODING_USER_AGENT = os.environ.get(
+    'GEOCODING_USER_AGENT',
+    'Travely/1.0 (+https://github.com/dergo0-0/travely)',
+)
+
 
 # Application definition
 

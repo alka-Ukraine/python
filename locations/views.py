@@ -183,8 +183,7 @@ class PublicProfileView(RetrieveAPIView):
 
     def get_object(self):
         user = get_object_or_404(get_user_model(), pk=self.kwargs['pk'])
-        profile, _ = Profile.objects.get_or_create(user=user)
-        return profile
+        return Profile.objects.filter(user=user).first() or Profile(user=user)
 
 
 class RouteViewSet(ModelViewSet):
@@ -198,7 +197,9 @@ class RouteViewSet(ModelViewSet):
         date = self.request.query_params.get('date', '').strip()
         people = self.request.query_params.get('people', '').strip()
         if city:
-            queryset = queryset.filter(Q(city__icontains=city) | Q(title__icontains=city) | Q(country__icontains=city))
+            canonical = canonical_city(city)
+            matching_cities = [value for value in TravelRoute.objects.order_by().values_list('city', flat=True).distinct() if canonical_city(value).casefold() == canonical.casefold()]
+            queryset = queryset.filter(Q(city__in=matching_cities) | Q(city__icontains=city) | Q(title__icontains=city) | Q(country__icontains=city))
         if date:
             try:
                 queryset = queryset.filter(start_date=calendar_date.fromisoformat(date))

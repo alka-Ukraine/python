@@ -5,14 +5,16 @@ from tempfile import TemporaryDirectory
 
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.core.management import call_command
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import DatabaseError
 from django.test import override_settings
 from django.urls import reverse
+from django.utils import timezone
 from PIL import Image
 from rest_framework.test import APITestCase
 
-from .models import CityCover, CityPost, Location, PostComment, RouteRating, TravelRoute
+from .models import CityCover, CityPost, Location, PostComment, Profile, RouteRating, TravelRoute
 from .serializers import LocationSerializer
 
 
@@ -285,3 +287,30 @@ class CityCanonicalizationTests(APITestCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(CityCover.objects.count(), 1)
         self.assertEqual(self.client.get(reverse('city-covers-list'), {'city': 'Kyiv'}).data[0]['city'], 'Kyiv')
+
+    def test_route_search_matches_older_and_newer_city_spellings(self):
+        route = TravelRoute.objects.create(title='Поділ', city='Київ', description='Пішки', author=self.author, points=[{'lat': 50.45, 'lng': 30.52}, {'lat': 50.46, 'lng': 30.53}])
+        self.assertEqual(route.city, 'Kyiv')
+        for search in ('Kyiv', 'Київ', 'Kiyiv'):
+            response = self.client.get(reverse('routes-list'), {'city': search})
+            self.assertEqual([item['id'] for item in response.data], [route.id])
+
+    def test_public_profile_read_does_not_write_to_database(self):
+        self.assertFalse(Profile.objects.filter(user=self.author).exists())
+        response = self.client.get(reverse('public-profile', args=[self.author.pk]))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['nickname'], 'city-author')
+        self.assertFalse(Profile.objects.filter(user=self.author).exists())
+
+
+class DemoSeedTests(APITestCase):
+    def test_seed_is_repeatable_and_creates_complete_content(self):
+        with TemporaryDirectory() as media_root, override_settings(MEDIA_ROOT=media_root):
+            call_command('seed_demo', verbosity=0)
+            first_counts = (Profile.objects.count(), Location.objects.count(), CityCover.objects.count(), CityPost.objects.count(), TravelRoute.objects.count(), PostComment.objects.count(), RouteRating.objects.count())
+            call_command('seed_demo', verbosity=0)
+            self.assertEqual(first_counts, (3, 6, 3, 6, 4, 5, 6))
+            self.assertEqual(first_counts, (Profile.objects.count(), Location.objects.count(), CityCover.objects.count(), CityPost.objects.count(), TravelRoute.objects.count(), PostComment.objects.count(), RouteRating.objects.count()))
+            self.assertEqual(sum(place.photos.count() for place in Location.objects.all()), 3)
+            self.assertGreater(len(set(CityPost.objects.values_list('created_at', flat=True))), 1)
+            self.assertLess(PostComment.objects.first().created_at, timezone.now())

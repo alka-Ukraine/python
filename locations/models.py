@@ -113,6 +113,10 @@ class TravelRoute(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    def save(self, *args, **kwargs):
+        self.city = canonical_city(self.city)
+        super().save(*args, **kwargs)
+
 
 class RouteRating(models.Model):
     route = models.ForeignKey(TravelRoute, on_delete=models.CASCADE, related_name='ratings')

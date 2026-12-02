@@ -309,8 +309,11 @@ class DemoSeedTests(APITestCase):
             call_command('seed_demo', verbosity=0)
             first_counts = (Profile.objects.count(), Location.objects.count(), CityCover.objects.count(), CityPost.objects.count(), TravelRoute.objects.count(), PostComment.objects.count(), RouteRating.objects.count())
             call_command('seed_demo', verbosity=0)
-            self.assertEqual(first_counts, (3, 15, 4, 6, 4, 5, 6))
+            self.assertEqual(first_counts, (3, 15, 4, 14, 8, 5, 11))
             self.assertEqual(first_counts, (Profile.objects.count(), Location.objects.count(), CityCover.objects.count(), CityPost.objects.count(), TravelRoute.objects.count(), PostComment.objects.count(), RouteRating.objects.count()))
+            for city in ('Kyiv', 'Lviv', 'Tokyo', 'Osaka'):
+                self.assertGreaterEqual(CityPost.objects.filter(city=city).count(), 2)
+                self.assertGreaterEqual(TravelRoute.objects.filter(city=city).count(), 2)
             self.assertEqual(sum(place.photos.count() for place in Location.objects.all()), 3)
             self.assertGreater(len(set(CityPost.objects.values_list('created_at', flat=True))), 1)
             self.assertLess(PostComment.objects.first().created_at, timezone.now())

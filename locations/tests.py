@@ -304,6 +304,60 @@ class CityCanonicalizationTests(APITestCase):
         self.assertFalse(Profile.objects.filter(user=self.author).exists())
 
 
+class RealCityValidationTests(APITestCase):
+    def setUp(self):
+        cache.clear()
+        self.author = get_user_model().objects.create_user(username='city-validator', password='safe-test-password-123')
+        self.client.force_authenticate(user=self.author)
+
+    def tearDown(self):
+        cache.clear()
+
+    def test_known_city_is_resolved_without_network(self):
+        with patch('locations.geocoding.urlopen') as lookup:
+            response = self.client.get(reverse('city-resolve'), {'q': 'Київ'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['city'], 'Kyiv')
+        lookup.assert_not_called()
+
+    def test_digits_are_rejected_by_lookup_and_all_publishers(self):
+        self.assertEqual(self.client.get(reverse('city-resolve'), {'q': 'Київ123'}).status_code, 400)
+        payloads = [
+            (reverse('locations'), {'name': 'Парк', 'city': 'Київ123', 'country': 'Україна'}),
+            (reverse('city-posts-list'), {'title': 'Прогулянка', 'body': 'Опис', 'city': 'Київ123'}),
+            (reverse('routes-list'), {'title': 'Прогулянка', 'description': 'Опис', 'city': 'Київ123', 'points': [{'lat': 50.4, 'lng': 30.5}, {'lat': 50.5, 'lng': 30.6}]}),
+        ]
+        for url, data in payloads:
+            with self.subTest(url=url):
+                response = self.client.post(url, data, format='json')
+                self.assertEqual(response.status_code, 400)
+                self.assertIn('city', response.data)
+        image = BytesIO()
+        Image.new('RGB', (1, 1), 'white').save(image, format='PNG')
+        cover = self.client.post(reverse('city-covers-list'), {
+            'city': 'Київ123', 'image': SimpleUploadedFile('cover.png', image.getvalue(), content_type='image/png'),
+        }, format='multipart')
+        self.assertEqual(cover.status_code, 400)
+        self.assertIn('city', cover.data)
+        self.assertEqual(Location.objects.count(), 0)
+        self.assertEqual(CityPost.objects.count(), 0)
+        self.assertEqual(TravelRoute.objects.count(), 0)
+        self.assertEqual(CityCover.objects.count(), 0)
+
+    def test_fuzzy_result_does_not_validate_a_misspelled_city(self):
+        nearby_result = [{'addresstype': 'city', 'name': 'Київ', 'display_name': 'Київ, Україна', 'namedetails': {'name:en': 'Kyiv', 'name:uk': 'Київ'}}]
+        with patch('locations.geocoding.urlopen', return_value=BytesIO(json.dumps(nearby_result).encode())):
+            response = self.client.get(reverse('city-resolve'), {'q': 'Киїщ'})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('не знайдено', response.data['detail'])
+
+    def test_other_real_city_is_accepted_from_exact_geocoder_name(self):
+        real_result = [{'addresstype': 'city', 'name': 'Тернопіль', 'display_name': 'Тернопіль, Україна', 'namedetails': {'name:en': 'Ternopil', 'name:uk': 'Тернопіль'}}]
+        with patch('locations.geocoding.urlopen', return_value=BytesIO(json.dumps(real_result).encode())):
+            response = self.client.get(reverse('city-resolve'), {'q': 'Тернопіль'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['city'], 'Ternopil')
+
 class DemoSeedTests(APITestCase):
     def test_seed_is_repeatable_and_creates_complete_content(self):
         with TemporaryDirectory() as media_root, override_settings(MEDIA_ROOT=media_root):

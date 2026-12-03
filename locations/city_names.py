@@ -1,13 +1,12 @@
 """Keep city names and their common spellings under one English display name."""
 
-import re
 import unicodedata
 
 
 def _lookup_key(value: str) -> str:
     folded = unicodedata.normalize('NFKD', value.casefold())
     without_accents = ''.join(char for char in folded if not unicodedata.combining(char))
-    return re.sub(r'[^a-zа-яіїєґ]', '', without_accents)
+    return ''.join(char for char in without_accents if char.isalpha())
 
 
 _ALIASES = {
@@ -15,6 +14,7 @@ _ALIASES = {
     'Lviv': ('Львів', 'Львов', 'Lvov', 'Lwow'),
     'Odesa': ('Одеса', 'Одесса', 'Odessa'),
     'Tokyo': ('Токіо', 'Токио', 'Tokio'),
+    'Osaka': ('Осака',),
     'London': ('Лондон',),
     'Paris': ('Париж',),
     'Rome': ('Рим', 'Римі'),
@@ -34,6 +34,11 @@ CITY_ALIASES = {
     for english, spellings in _ALIASES.items()
     for spelling in (english, *spellings)
 }
+
+
+def known_city(value: str) -> str | None:
+    """Return a verified spelling from the local city catalogue, if present."""
+    return CITY_ALIASES.get(_lookup_key(value))
 
 _CYRILLIC = {
     'а': 'a', 'б': 'b', 'в': 'v', 'г': 'h', 'ґ': 'g', 'д': 'd', 'е': 'e',

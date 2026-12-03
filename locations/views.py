@@ -18,7 +18,7 @@ from django.contrib.auth import get_user_model
 from .city_names import canonical_city, matching_city_keys
 from .models import CityCover, CityPost, Location, PostComment, Profile, RouteRating, SearchHistory, TravelRoute
 from .serializers import CityCoverSerializer, CityPostSerializer, LocationSerializer, PostCommentSerializer, ProfileSerializer, PublicProfileSerializer, RegisterSerializer, RouteRatingSerializer, SearchHistorySerializer, TravelRouteSerializer
-from .geocoding import GeocodingBusy, GeocodingUnavailable, search_address
+from .geocoding import GeocodingBusy, GeocodingUnavailable, InvalidCity, resolve_city, search_address
 
 
 logger = logging.getLogger(__name__)
@@ -106,6 +106,22 @@ class AddressSearchView(APIView):
             logger.exception('Address search service is unavailable')
             return Response({'detail': 'Не вдалося знайти адресу. Спробуйте ще раз пізніше.'}, status=status.HTTP_502_BAD_GATEWAY)
         return Response(places)
+
+
+class CityLookupView(APIView):
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        try:
+            city = resolve_city(request.query_params.get('q', ''))
+        except InvalidCity as error:
+            return Response({'detail': str(error)}, status=status.HTTP_400_BAD_REQUEST)
+        except GeocodingBusy:
+            return Response({'detail': 'Зачекайте секунду й повторіть перевірку міста.'}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+        except GeocodingUnavailable:
+            logger.exception('City lookup service is unavailable')
+            return Response({'detail': 'Перевірка міста зараз недоступна. Спробуйте пізніше.'}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        return Response({'city': city})
 
 
 class LocationDetailView(RetrieveUpdateDestroyAPIView):

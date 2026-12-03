@@ -4,6 +4,8 @@ from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
 
 from .city_names import canonical_city, matching_city_keys
+from .geocoding import GeocodingBusy, GeocodingUnavailable, InvalidCity, resolve_city
+from rest_framework.exceptions import APIException, Throttled
 
 User = get_user_model()
 
@@ -25,6 +27,22 @@ def validate_photo(value):
     return value
 
 
+class CityLookupUnavailable(APIException):
+    status_code = 503
+    default_detail = 'Перевірка міста зараз недоступна. Спробуйте пізніше.'
+
+
+def validate_real_city(value):
+    try:
+        return resolve_city(value)
+    except InvalidCity as error:
+        raise serializers.ValidationError(str(error)) from error
+    except GeocodingBusy as error:
+        raise Throttled(wait=1, detail='Зачекайте секунду й повторіть перевірку міста.') from error
+    except GeocodingUnavailable as error:
+        raise CityLookupUnavailable from error
+
+
 class EnglishCityRepresentation:
     def to_representation(self, instance):
         result = super().to_representation(instance)
@@ -42,6 +60,7 @@ class LocationSerializer(EnglishCityRepresentation, serializers.ModelSerializer)
         model = Location
         fields = ['id', 'name', 'country', 'latitude', 'longitude', 'description', 'city', 'category', 'address', 'image', 'photos', 'extra_photos', 'submitted_by', 'submitted_by_id']
         read_only_fields = ['id', 'submitted_by']
+        extra_kwargs = {'city': {'required': True, 'allow_blank': False}}
 
     def get_submitted_by(self, obj):
         return display_name(obj.submitted_by)
@@ -84,7 +103,7 @@ class LocationSerializer(EnglishCityRepresentation, serializers.ModelSerializer)
         return attrs
 
     def validate_city(self, value):
-        return canonical_city(value)
+        return validate_real_city(value)
 
 
 class SearchHistorySerializer(serializers.ModelSerializer):
@@ -103,9 +122,7 @@ class CityCoverSerializer(EnglishCityRepresentation, serializers.ModelSerializer
         read_only_fields = ['id', 'uploaded_by', 'updated_at']
 
     def validate_city(self, value):
-        city = canonical_city(value)
-        if not city:
-            raise serializers.ValidationError('Вкажіть місто.')
+        city = validate_real_city(value)
         matches = CityCover.objects.filter(city_key__in=matching_city_keys(CityCover, city))
         if self.instance:
             matches = matches.exclude(pk=self.instance.pk)
@@ -131,10 +148,7 @@ class CityPostSerializer(EnglishCityRepresentation, serializers.ModelSerializer)
         read_only_fields = ['id', 'author', 'created_at', 'updated_at']
 
     def validate_city(self, value):
-        city = canonical_city(value)
-        if not city:
-            raise serializers.ValidationError('Вкажіть місто.')
-        return city
+        return validate_real_city(value)
 
     def validate_image(self, value):
         return validate_photo(value)
@@ -206,6 +220,9 @@ class TravelRouteSerializer(serializers.ModelSerializer):
 
     def validate_image(self, value):
         return validate_photo(value)
+
+    def validate_city(self, value):
+        return validate_real_city(value)
 
     def validate_min_people(self, value):
         if not 1 <= value <= 1000:

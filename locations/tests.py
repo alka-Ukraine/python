@@ -1,6 +1,7 @@
 from unittest.mock import patch
 from io import BytesIO
 import json
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from django.contrib.auth import get_user_model
@@ -314,6 +315,10 @@ class DemoSeedTests(APITestCase):
             for city in ('Kyiv', 'Lviv', 'Tokyo', 'Osaka'):
                 self.assertGreaterEqual(CityPost.objects.filter(city=city).count(), 2)
                 self.assertGreaterEqual(TravelRoute.objects.filter(city=city).count(), 2)
+            tokyo_post_photos = {Path(image).stem for image in CityPost.objects.filter(city='Tokyo').values_list('image', flat=True)}
+            tokyo_location_photos = {Path(image).stem for image in Location.objects.filter(city='Tokyo').values_list('image', flat=True)}
+            self.assertEqual(len(tokyo_post_photos), 4)
+            self.assertFalse(tokyo_post_photos & tokyo_location_photos)
             self.assertEqual(sum(place.photos.count() for place in Location.objects.all()), 3)
             self.assertGreater(len(set(CityPost.objects.values_list('created_at', flat=True))), 1)
             self.assertLess(PostComment.objects.first().created_at, timezone.now())
